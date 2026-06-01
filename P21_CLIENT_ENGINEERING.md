@@ -252,11 +252,9 @@ The `--aspera.sdk` argument can alternatively be set via a config file or enviro
 | Function / class | Role |
 |---|---|
 | `P21Client` | HTTP client wrapping all P21 REST calls |
-| `P21Client.upload_via_transferd()` | IBM SDK upload path (recommended) |
-| `P21Client.upload_via_aspera()` | Legacy raw ascp path (kept as fallback) |
+| `P21Client.upload_via_transferd()` | IBM Aspera Transfer SDK upload path (uses `transferd` daemon + gRPC) |
 | `poll_upload()` | Polls `GET /uploads/{uuid}` for `isRedeemed=True` |
 | `poll_job()` | Polls `GET /jobs/{id}` until COMPLETE |
 | `save_report()` | Writes Excel bytes to disk; auto-generates filename if path is a directory |
-| `_find_ascp()` | Locates ascp binary (JAR extraction, system PATH, or explicit hint) |
 | `build_parser()` | argparse configuration mirroring all Java CLI arguments |
 | `main()` | Top-level orchestration |

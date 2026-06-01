@@ -275,9 +275,6 @@ Examples
     adv = p.add_argument_group("Advanced / misc")
     adv.add_argument("--clean", action="store_true",
                      help="Clean all output before the run.")
-    adv.add_argument("--ascp.path", metavar="PATH",
-                     help="Path to the ascp binary (Aspera). "
-                          "If omitted, the binary is extracted from --p21.jar automatically.")
     adv.add_argument("--aspera.sdk", metavar="DIR",
                      help="Path to the IBM Aspera Transfer SDK root directory "
                           "(contains sbin/transferd[.exe], bin/ascp[.exe], "
@@ -286,14 +283,6 @@ Examples
                           "this is the recommended path for Linux/Kubernetes (no JRE). "
                           "Download: https://ibm.biz/sdk_location  "
                           "Requires: pip install grpcio")
-    adv.add_argument("--aspera.transport", metavar="MODE", default="fallback",
-                     choices=["fasp", "fallback", "http"],
-                     help="Aspera transport mode: 'fasp' (UDP only), 'fallback' (UDP with "
-                          "HTTP fallback, default), or 'http' (HTTP/TCP only — use when "
-                          "UDP port 33001 is blocked by a firewall).")
-    adv.add_argument("--p21.jar", metavar="PATH",
-                     help="Path to p21-client-*.jar (used to extract the bundled ascp binary). "
-                          "Auto-discovered in the current directory if omitted.")
     adv.add_argument("--transfer.target.rate", metavar="RATE", type=int,
                      help="Aspera transfer target rate in kbps (e.g. 100000 = ~100 Mbps).")
     adv.add_argument("--local.temp.folder", action="store_true",
@@ -308,14 +297,6 @@ Examples
                      help="Path to a pinnacle21.conf configuration file.")
     adv.add_argument("--list.config", action="store_true",
                      help="List Enterprise server configuration and exit.")
-    adv.add_argument("--scan-jar", action="store_true",
-                     help="Scan the p21-client JAR for all API endpoint strings and exit. "
-                          "Use with --p21.jar to specify the JAR path. "
-                          "This diagnostic helps identify undocumented callback endpoints.")
-    adv.add_argument("--dump-class", action="store_true",
-                     help="Dump all string constants from Pinnacle 21 classes in the JAR. "
-                          "This shows every URL fragment the JAR can use, even those "
-                          "assembled at runtime by concatenation. Use with --p21.jar.")
     adv.add_argument("--trace", action="store_true",
                      help="Enable trace/debug logging.")
 
@@ -401,114 +382,12 @@ def _parse_class_constants(data: bytes) -> list[str]:
     return strings
 
 
-def _dump_class_strings(jar_path: str, class_filter: str = "pinnacle21") -> None:
-    """Extract and print all string constants from .class files whose path contains
-    ``class_filter``.  This reveals every hard-coded URL fragment, log message,
-    and field name used by the matching classes — even fragments that are
-    assembled at runtime and would not appear in a simple regex scan.
-
-    Usage:
-        python p21_client.py --dump-class --p21.jar=p21-client-2.7.1.jar
-    """
-    import zipfile
-
-    with zipfile.ZipFile(jar_path, "r") as zf:
-        targets = [n for n in zf.namelist()
-                   if n.endswith(".class") and class_filter.lower() in n.lower()]
-
-    print(f"Found {len(targets)} class(es) matching '{class_filter}':\n")
-    for entry in sorted(targets):
-        with zipfile.ZipFile(jar_path, "r") as zf:
-            try:
-                data = zf.read(entry)
-            except Exception:
-                continue
-        strings = _parse_class_constants(data)
-        # Filter to non-trivial, printable strings (skip type descriptors / bytecode noise)
-        interesting = [
-            s for s in strings
-            if (len(s) >= 4 and
-                not s.startswith('(') and   # method signatures
-                not s.startswith('[') and   # array descriptors
-                not all(c in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/$_<>;()[]' for c in s))
-        ]
-        # Also keep any string with a '/' that could be a path
-        paths = [s for s in strings if '/' in s and len(s) >= 3 and ' ' not in s[:20]]
-        shown = sorted(set(interesting + paths))
-        if shown:
-            print(f"  {'─'*60}")
-            print(f"  {entry}")
-            print(f"  {'─'*60}")
-            for s in shown:
-                print(f"    {s!r}")
-            print()
-
-
-def _scan_jar_api_paths(jar_path: str) -> list[str]:
-    """Scan a JAR file and extract all string constants that look like HTTP API paths.
-
-    This is the key diagnostic for finding what REST endpoints the original
-    p21-client JAR calls.  Java class files store string literals as UTF-8
-    CONSTANT_Utf8 entries in the constant pool, so a raw byte scan for
-    '/' patterns will find every hard-coded URL path in the JAR.
-
-    Usage:
-        python p21_client.py --scan-jar --p21.jar=p21-client-2.7.1.jar
-    """
-    import re
-    import zipfile
-
-    # Patterns we care about: anything that looks like an HTTP path segment.
-    # We look for sequences starting with / and containing typical URL chars.
-    path_re = re.compile(
-        rb"/[a-zA-Z0-9_\-{}\[\]?=&.,;:$@%*+|!'()\\ ]{2,200}"
-    )
-    # Keywords that suggest a P21-specific path
-    interesting = {
-        "upload", "validate", "redeem", "aspera", "callback",
-        "complete", "transfer", "package", "job", "report",
-        "status", "process", "start", "stop", "finish", "notify",
-        "trigger", "submit", "result", "cancel",
-    }
-
-    found: set[str] = set()
-    with zipfile.ZipFile(jar_path, "r") as zf:
-        for entry in zf.namelist():
-            if not entry.endswith(".class"):
-                continue
-            try:
-                data = zf.read(entry)
-            except Exception:
-                continue
-            for m in path_re.finditer(data):
-                raw = m.group()
-                try:
-                    s = raw.decode("utf-8").strip()
-                except UnicodeDecodeError:
-                    try:
-                        s = raw.decode("ascii", errors="replace").strip()
-                    except Exception:
-                        continue
-                # Must be printable and at least 4 chars
-                if len(s) < 4 or not all(c.isprintable() for c in s):
-                    continue
-                found.add(s)
-
-    # Filter to paths that contain at least one P21-relevant keyword
-    results = sorted(
-        p for p in found
-        if any(kw in p.lower() for kw in interesting)
-    )
-    return results
-
-
 def _find_jar(hint: str | None = None) -> str | None:
     """Locate the p21-client JAR file.
 
     Search order:
-      1. The explicit --p21.jar hint.
-      2. Any p21-client-*.jar in the directory containing p21_client.py.
-      3. Any p21-client-*.jar in the current working directory.
+      1. Any p21-client-*.jar in the directory containing p21_client.py.
+      2. Any p21-client-*.jar in the current working directory.
     """
     import glob
 
@@ -665,154 +544,6 @@ def _extract_ascp_from_jar(jar_path: str, dest_dir: Path) -> str | None:
         return None
 
 
-def _extract_aspera_keys(jar_hint: str | None, dest_dir: Path) -> None:
-    """Extract just the Aspera etc/ key files from the JAR into dest_dir.
-
-    This is called even when a system ascp is used, because newer Aspera Connect
-    installations no longer ship asperaweb_id_dsa.openssh — we pull it from the
-    JAR instead.  The key is tiny (207 bytes) and has no passphrase, making it
-    safe for automated token-based auth with ascp -i.
-    """
-    jar_path = _find_jar(jar_hint)
-    if not jar_path:
-        log.debug("No JAR found; cannot extract Aspera SSH keys.")
-        return
-    etc_prefix = "client-redistributables/etc/"
-    try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(jar_path) as z:
-            for entry in z.namelist():
-                if entry.startswith(etc_prefix) and not entry.endswith("/"):
-                    fname = os.path.basename(entry)
-                    out = dest_dir / fname
-                    if not out.exists():
-                        with z.open(entry) as src, open(out, "wb") as dst:
-                            dst.write(src.read())
-                        log.debug("Extracted Aspera key/conf: %s → %s", fname, out)
-    except Exception as exc:
-        log.debug("Could not extract Aspera keys from JAR: %s", exc)
-
-
-def _find_ascp(hint: str | None = None, jar_hint: str | None = None,
-               extract_dir: Path | None = None) -> str | None:
-    """Locate the ascp binary.
-
-    On ALL platforms the JAR-extracted ascp 3.7.3 is preferred over any system
-    installation.  The p21-client JAR bundles platform-specific binaries:
-
-      client-redistributables/bin/linux-64/ascp        ← ELF 64-bit, statically linked
-      client-redistributables/bin/osx-64/ascp          ← Mach-O 64-bit
-      client-redistributables/bin/windows-32/ascp.exe  ← PE32, with all DLLs bundled
-
-    The Windows bundle is SELF-CONTAINED — fasp3_shared.dll, libeay32.dll,
-    ssleay32.dll, and all runtime DLLs are included in windows-32/ and extracted
-    into the same directory as ascp.exe by _extract_ascp_from_jar.
-
-    Using ascp 3.7.3 (bundled) rather than IBM Aspera Connect 4.x (system) is
-    critical because the ATM3 token handshake changed between 3.x and 4.x.  The
-    Aspera Node at the P21 server expects the 3.x protocol; using 4.x causes ascp
-    to exit 0 (file transferred) but the Node never fires the isRedeemed callback.
-
-    Search order (all platforms):
-      1. The explicit --ascp.path hint (if given).
-      2. JAR-extracted ascp — already-extracted cache, or extract from JAR now.
-      3. System/install paths (fallback only, may not work with P21's Aspera Node).
-      4. PATH (shutil.which).
-    """
-    import platform, shutil
-
-    is_windows = platform.system().lower() == "windows"
-    exe = "ascp.exe" if is_windows else "ascp"
-
-    # Explicit hint always wins.
-    if hint and os.path.isfile(hint):
-        log.info("Using explicitly specified ascp: %s", hint)
-        return hint
-    if hint:
-        log.warning("Explicit --ascp.path not found: %s — will search elsewhere.", hint)
-
-    # ------------------------------------------------------------------ #
-    # Prefer JAR-extracted ascp 3.7.3 on ALL platforms.                    #
-    # The JAR bundles a complete, self-contained ascp for each platform —  #
-    # Linux/macOS: single static binary; Windows: ascp.exe + all DLLs.    #
-    # Using this instead of system Aspera Connect 4.x is essential for the #
-    # Aspera Node's isRedeemed callback to fire correctly.                  #
-    # ------------------------------------------------------------------ #
-    # Always run through _extract_ascp_from_jar when we have a JAR — even if
-    # ascp.exe already exists.  The function's "repair mode" efficiently fills in
-    # any missing DLLs/keys without overwriting the existing binary.
-    # On Windows this is CRITICAL: ascp.exe crashes (0xC0000135) if the DLLs
-    # that ship alongside it in the JAR (fasp3_shared.dll, libeay32.dll,
-    # ssleay32.dll, etc.) are not in the same directory.
-    jar = _find_jar(jar_hint)
-    if jar:
-        target_dir = extract_dir or (Path.home() / ".p21cli" / "aspera_bin")
-        log.info(
-            "Extracting/verifying ascp 3.7.3 bundle from JAR "
-            "(ensures DLLs present alongside ascp.exe): %s → %s",
-            jar, target_dir,
-        )
-        extracted = _extract_ascp_from_jar(jar, target_dir)
-        if extracted:
-            return extracted
-
-    # Jar not found or extraction failed — fall through to system paths.
-
-    # ------------------------------------------------------------------ #
-    # Fallback: system / install paths                                      #
-    # Only reached if JAR extraction failed or JAR is unavailable.         #
-    # WARNING: system ascp 4.x may not work correctly with P21's server.   #
-    # ------------------------------------------------------------------ #
-    system_candidates: list[str] = []
-
-    if is_windows:
-        appdata  = os.environ.get("LOCALAPPDATA", "")
-        appdata2 = os.environ.get("APPDATA", "")
-        prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-        prog_x86   = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-        for base in filter(None, [appdata, appdata2, prog_files, prog_x86]):
-            for sub in (
-                r"Programs\Aspera\Aspera Connect\bin\ascp.exe",
-                r"Aspera\Aspera Connect\bin\ascp.exe",
-                r"IBM\Aspera Connect\bin\ascp.exe",
-                r"IBM\Aspera\bin\ascp.exe",
-            ):
-                system_candidates.append(os.path.join(base, sub))
-    else:
-        for mac_path in (
-            "/Applications/Aspera Connect.app/Contents/Resources/ascp",
-            os.path.expanduser(
-                "~/Applications/Aspera Connect.app/Contents/Resources/ascp"
-            ),
-        ):
-            system_candidates.append(mac_path)
-        system_candidates += [
-            "/opt/aspera/bin/ascp",
-            os.path.expanduser("~/.aspera/connect/bin/ascp"),
-        ]
-
-    for c in system_candidates:
-        if os.path.isfile(c):
-            log.warning(
-                "Using system ascp at %s as fallback (JAR extraction failed). "
-                "NOTE: system ascp 4.x may not trigger the Aspera Node isRedeemed "
-                "callback.  Pass --p21.jar=<path> to use the bundled 3.7.3.",
-                c,
-            )
-            return c
-
-    found = shutil.which("ascp")
-    if found:
-        log.warning(
-            "Using ascp from PATH (%s) as fallback. "
-            "Pass --p21.jar=<path> to use the bundled 3.7.3 for full compatibility.",
-            found,
-        )
-        return found
-
-    return None
-
-
 def _strip_scheme(path: str) -> str:
     """Return the filesystem portion of a path, removing transport schemes.
 
@@ -914,9 +645,6 @@ class P21Client:
             "X-Requested-With": "XMLHttpRequest",
         })
         self.verify = verify_ssl
-        # Set by upload_via_aspera so the orchestration fallback can access
-        # Aspera-specific context (destination, token, etc.) without needing
-        # them returned explicitly.
         self._last_aspera_context: dict = {}
 
     def _url(self, path: str) -> str:
@@ -1661,8 +1389,7 @@ class P21Client:
 
         log.info(
             "No upload-complete notification endpoint found for key=%s. "
-            "Falling back to polling GET /uploads/%s for up to 600 s. "
-            "TIP: run --dump-class to find the exact callback URL the JAR uses.",
+            "Falling back to polling GET /uploads/%s.",
             upload_key, upload_key,
         )
         return False
@@ -1934,20 +1661,6 @@ class P21Client:
 
         log.info("Aspera dest: %s  upload_key: %s", dest_path, upload_key)
 
-        # ---- 1b. Locate the P21-bundled ascp 3.7.3 ----
-        # transferd will use this instead of its own ascp 4.4.7.
-        # The P21 JAR extracts ascp to ~/.p21cli/aspera_bin/ automatically
-        # during upload_via_aspera; we rely on it having been extracted already.
-        _p21_ascp_dir = Path.home() / ".p21cli" / "aspera_bin"
-        if not (_p21_ascp_dir / ("ascp.exe" if os.name == "nt" else "ascp")).is_file():
-            raise RuntimeError(
-                f"P21-bundled ascp not found at {_p21_ascp_dir}. "
-                "Run without --aspera.sdk once first to extract it from the JAR, "
-                "or set --ascp.path to a working ascp binary."
-            )
-        ascp_bin_dir = _p21_ascp_dir
-        log.info("transferd will use ascp from: %s", ascp_bin_dir)
-
         # ---- 2. Build a standard Aspera transfer spec for transferd ----
         # Use forward slashes in the local source path — ascp 4.x on Windows
         # parses backslash paths inconsistently when invoked via transferd gRPC.
@@ -2097,622 +1810,6 @@ class P21Client:
             daemon_proc.wait()
             log.info("transferd daemon stopped.")
 
-        return upload_key
-
-    def upload_via_aspera(
-        self,
-        pkg_id: int,
-        project_id: int,
-        study_id: int,
-        zip_path: Path,
-        ascp_binary: str | None,
-        transfer_rate_kbps: int | None,
-        ascp_dir: Path | None = None,
-        aspera_transport: str = "fallback",
-    ) -> str:
-        """Upload data to P21 Enterprise via the Aspera FASP protocol.
-
-        The original Java client (PI-Upload command) uses a two-phase approach:
-          1. POST /data-packages/{id}/upload with form fields:
-               project.id, study.id, dataPackage.id, aspera-file, define-source
-             The server responds with an UploadDataResponse that contains the
-             Aspera receiver credentials (token, remote_host, remote_user, ssh_port,
-             fasp_port, destination path, etc.).
-          2. Invoke the ascp binary to push the zipped file to the Aspera receiver.
-
-        Returns the upload key used for polling /uploads/{key}.
-        """
-        log.info("Initiating Aspera upload session for data package %s …", pkg_id)
-
-        # Phase 1: register the upload with the server and obtain Aspera credentials.
-        #
-        # The Java UploadEntCommand sends exactly two form fields:
-        #   aspera-file   — the filename/path being uploaded
-        #   define-source — DefineSourceType enum id
-        #
-        # DefineSourceType enum (Java ordinal → meaning):
-        #   0 = DEFINE_DESIGNER          — upload includes a P21 Designer define.xml
-        #   1 = DATA_FILE                — (possibly) data files only
-        #   2 = NO_DEFINE                — no define.xml; just raw SAS/XPT data files
-        #   3 = UNKNOWN
-        #   4 = DEFINE_DESIGNER_PUBLISHED
-        #
-        # For a plain data upload (XPT files, no define.xml) the correct value is
-        # NO_DEFINE (2).  Using DEFINE_DESIGNER (0) registers the upload under a
-        # different server-side pipeline that may require a define.xml to be present
-        # before the validation job can be triggered, causing "No sources were found".
-        #
-        # The Java JAR passes the value from the CLI argument --define.source; the
-        # CLI default for a plain Aspera upload with no define is NO_DEFINE=2.
-        # Override with P21_DEFINE_SOURCE env var (0–4) if needed.
-        _define_source = int(os.environ.get("P21_DEFINE_SOURCE", "2"))
-        log.info(
-            "Using define-source=%d (%s). Set P21_DEFINE_SOURCE=<0-4> to override. "
-            "0=DEFINE_DESIGNER, 1=DATA_FILE, 2=NO_DEFINE, 3=UNKNOWN, 4=PUBLISHED",
-            _define_source,
-            {0: "DEFINE_DESIGNER", 1: "DATA_FILE", 2: "NO_DEFINE",
-             3: "UNKNOWN", 4: "DEFINE_DESIGNER_PUBLISHED"}.get(_define_source, "?"),
-        )
-        form = {
-            "project.id":    str(project_id),
-            "study.id":      str(study_id),
-            "dataPackage.id": str(pkg_id),
-            "aspera-file":   str(zip_path),
-            "define-source": str(_define_source),
-        }
-        log.debug("Upload POST form: %s", form)
-        r = self.post(f"/data-packages/{pkg_id}/upload", data=form)
-        log.debug("Upload POST response %d: %s", r.status_code, r.text[:1000])
-
-        if not r.ok:
-            raise RuntimeError(
-                f"Upload session initiation failed (HTTP {r.status_code}): {r.text[:500]}\n"
-                "Required form fields: project.id, study.id, dataPackage.id, aspera-file, define-source"
-            )
-
-        resp = r.json()
-        log.info("Upload session response: %s", json.dumps(resp, indent=2)[:2000])
-
-        # Parse UploadDataResponse fields (snake_case JSON property names)
-        remote_host  = resp.get("remote_host")
-        remote_user  = resp.get("remote_user")
-        token        = resp.get("token")
-        ssh_port     = int(resp.get("ssh_port") or 33001)
-        fasp_port    = int(resp.get("fasp_port") or 33001)
-        cipher       = resp.get("cipher", "aes128")
-        target_rate  = int(resp.get("target_rate_kbps") or 0)
-        min_rate     = int(resp.get("min_rate_kbps") or 0)
-        # Log token prefix for diagnostics (never log full token)
-        if token:
-            _tok_diag = token[:60] + "..." if len(token) > 60 else token
-            log.info("Upload token prefix (diagnostic): %s", _tok_diag)
-            # Detect JWT format (3 base64 parts separated by dots)
-            _parts = token.split(".")
-            if len(_parts) == 3:
-                try:
-                    import base64 as _b64
-                    _pad = _parts[1] + "=" * (4 - len(_parts[1]) % 4)
-                    _payload = _b64.urlsafe_b64decode(_pad).decode("utf-8", errors="replace")
-                    log.info("Token appears to be JWT. Payload: %s", _payload[:300])
-                except Exception:
-                    pass
-
-        # Destination path on the Aspera server.
-        #
-        # FaspManager uses destination_root + trailing "/" as a DIRECTORY target.
-        # ascp then resolves it to destination_root/data.zip (source filename in dir).
-        # The ATM3 token authorises /upload_key/data.zip — both the directory form
-        # (/upload_key/) and explicit file form (/upload_key/data.zip) should match.
-        #
-        # We try the destination_root directory form first (matching FaspManager)
-        # because the Aspera Node may categorise the event differently (as a
-        # "directory upload" vs "file replace") and only fire its post-transfer
-        # callback for the same event type the P21 server registered for.
-        #
-        # Fall back to the explicit file path from paths[0].destination if the
-        # server response has no destination_root.
-        paths             = resp.get("paths") or []
-        destination_root  = resp.get("destination_root") or ""
-        destination_file  = paths[0].get("destination") if paths else ""
-
-        # Use directory form (FaspManager style) when possible.
-        # P21_ASCP_DEST_FILE=1 forces the explicit file path.
-        use_dir_dest = destination_root and not os.environ.get("P21_ASCP_DEST_FILE")
-        if use_dir_dest:
-            # Ensure trailing slash so ascp treats it as a directory target
-            destination = destination_root.rstrip("/") + "/"
-            log.info(
-                "Using FaspManager-style directory destination: %r "
-                "(explicit file path would be %r). Set P21_ASCP_DEST_FILE=1 to use "
-                "the file path form instead.",
-                destination, destination_file,
-            )
-        else:
-            destination = destination_file or destination_root or "/"
-            log.info(
-                "Using explicit file destination: %r  (destination_root=%r)",
-                destination, destination_root,
-            )
-
-        # The upload key for polling (/uploads/{key}).
-        # JAR logs show the upload POST response returns:
-        #   {"id": <pkgId>, "uuid": "<uploadKey>", ...}
-        # where uuid (e.g. "141-YoWHxz") IS the upload key.
-        # May also be explicit in "uploadKey" / "upload_key", or encoded as the
-        # first directory component of the destination path.
-        upload_key = str(
-            resp.get("uuid") or resp.get("uploadKey") or resp.get("upload_key") or ""
-        )
-        if not upload_key and destination:
-            parts = [p for p in destination.replace("\\", "/").split("/") if p]
-            if parts:
-                upload_key = parts[0]   # e.g. "111-a6mkzZ"
-                log.debug("Derived upload key from destination path: %s", upload_key)
-
-        log.info(
-            "Aspera session: host=%s user=%s sshPort=%d faspPort=%d dest=%s uploadKey=%s cipher=%s",
-            remote_host, remote_user, ssh_port, fasp_port, destination, upload_key, cipher,
-        )
-        # Store context so orchestration-level fallbacks (trigger_validate) have
-        # the full Aspera session info without needing it returned explicitly.
-        self._last_aspera_context = {
-            "destination": destination,
-            "token": token,
-            "remote_host": remote_host,
-            "remote_user": remote_user,
-            "upload_key": upload_key,
-        }
-
-        if not remote_host:
-            raise RuntimeError(
-                f"Aspera upload response missing remote_host. Full response:\n"
-                f"{json.dumps(resp, indent=2)[:1000]}"
-            )
-
-        if not ascp_binary:
-            raise RuntimeError(
-                "ascp binary not found. Either:\n"
-                "  • Install Aspera Connect (free) and re-run:\n"
-                "    https://www.ibm.com/aspera/connect/\n"
-                "    After installing, ascp.exe and its required DLLs will be\n"
-                "    detected automatically from the Aspera Connect bin folder.\n"
-                "  • Or pass --ascp.path=<full path to ascp.exe> if you have\n"
-                "    Aspera Connect installed in a non-default location.\n"
-                "\n"
-                "Note: the ascp.exe extracted from the JAR alone is not self-contained\n"
-                "on Windows — it needs SSLEAY32.dll and other OpenSSL DLLs that ship\n"
-                "with Aspera Connect but are not bundled inside the JAR."
-            )
-
-        # Phase 2: push the zip file via ascp.
-        import subprocess
-
-        cmd: list[str] = [ascp_binary]
-
-        # Transfer rate (user override takes precedence over server cap)
-        effective_rate = transfer_rate_kbps or target_rate
-        if effective_rate:
-            cmd += ["-l", str(effective_rate)]
-        if min_rate:
-            cmd += ["-m", str(min_rate)]
-
-        # -y controls the transport policy:
-        #   0 = FASP (UDP) only
-        #   1 = FASP with HTTP fallback  <-- "fallback" mode, good default
-        #   2 = HTTP only (use when UDP is blocked by firewall)
-        # ascp -y values: 0=FASP only, 1=FASP+HTTP fallback, F=HTTP fallback only
-        # (older ascp builds use 0/1/F rather than 0/1/2)
-        transport_flag = {"fasp": "0", "fallback": "1", "http": "F"}.get(
-            (aspera_transport or "fallback").lower(), "1"
-        )
-        log.info(
-            "Aspera transport mode: %s (-y %s)%s",
-            aspera_transport,
-            transport_flag,
-            " — UDP FASP disabled, using HTTP tunnel" if transport_flag == "2" else
-            " — will fall back to HTTP if UDP port is blocked" if transport_flag == "1" else "",
-        )
-
-        # Encryption: use the cipher from the upload response.
-        # The server specifies the required cipher (e.g. "aes-256", "aes-128").
-        # Passing -T (no encryption) when the server expects aes-256 can prevent
-        # the Aspera HSTS post-transfer callback from firing, which keeps
-        # isRedeemed=False and makes /validate return "No sources were found".
-        # Map the server cipher name to the ascp -c flag value.
-        cipher_lower = (cipher or "aes-128").lower().replace("-", "")
-        cipher_map = {
-            "aes256": "aes-256",
-            "aes192": "aes-192",
-            "aes128": "aes-128",
-            "none":   "none",
-        }
-        ascp_cipher = cipher_map.get(cipher_lower, "aes-128")
-
-        # ---------------------------------------------------------------
-        # Minimal flag mode (default): match FaspManager SDK behaviour.
-        #
-        # FaspManager's Manager$1TokenAuthParams only sets AscpOption.Token
-        # and AscpOption.LocalLoggingDirectoryPath — it does NOT set -k, -y,
-        # -d, -c, -v, or --retry-timeout.  Using extra flags that FaspManager
-        # never sends may change how the Aspera Node interprets the session
-        # (e.g. -k 1 "resume" vs. "new upload") and suppress the post-transfer
-        # callback that sets isRedeemed=True.
-        #
-        # By default we therefore send only what FaspManager sends: ports and
-        # the token.  Set env vars to opt in to additional flags if needed:
-        #   P21_ASCP_VERBOSE=1      → add -v (verbose output)
-        #   P21_ASCP_RESUME=1       → add -k 1 (file-level resume)
-        #   P21_ASCP_FALLBACK=1     → add -y 1 (HTTP fallback transport)
-        #   P21_ASCP_MKDIRS=1       → add -d (create destination dirs)
-        #   P21_ASCP_CIPHER=1       → add -c <cipher> (explicit cipher)
-        #   P21_ASCP_RETRY=1        → add --retry-timeout=0
-        # ---------------------------------------------------------------
-        cmd += [
-            "-P", str(ssh_port),
-            "-O", str(fasp_port),
-            "-d",               # create destination directory — REQUIRED (server dir
-                                # e.g. /167-c72d8U/ doesn't pre-exist; ascp errors with
-                                # "No such file or directory" without this flag).
-                                # FaspManager also passes -d via its default XferParams.
-        ]
-
-        if os.environ.get("P21_ASCP_VERBOSE", "1"):
-            cmd += ["-v"]               # verbose — on by default for diagnostics
-
-        if os.environ.get("P21_ASCP_RESUME"):
-            cmd += ["-k", "1"]          # file-level resume (off by default)
-            log.info("P21_ASCP_RESUME: enabling -k 1 (file-level resume)")
-        else:
-            log.info(
-                "Resume mode (-k 1) DISABLED — matching FaspManager default. "
-                "Set P21_ASCP_RESUME=1 to re-enable."
-            )
-
-        if os.environ.get("P21_ASCP_FALLBACK"):
-            cmd += ["-y", transport_flag]
-            log.info("P21_ASCP_FALLBACK: enabling -y %s transport", transport_flag)
-        else:
-            log.info(
-                "HTTP fallback (-y) DISABLED — using FASP-only mode. "
-                "Set P21_ASCP_FALLBACK=1 to re-enable."
-            )
-
-        if os.environ.get("P21_ASCP_RETRY"):
-            cmd += ["--retry-timeout=0"]
-            log.info("P21_ASCP_RETRY: enabling --retry-timeout=0")
-
-        if os.environ.get("P21_ASCP_CIPHER"):
-            if ascp_cipher == "none":
-                cmd += ["-T"]           # explicitly disable encryption
-            else:
-                cmd += ["-c", ascp_cipher]
-            log.info("P21_ASCP_CIPHER: adding -c %s (server said %r)", ascp_cipher, cipher)
-        else:
-            log.info(
-                "Explicit cipher (-c) DISABLED — letting ascp negotiate. "
-                "Server suggested %r. Set P21_ASCP_CIPHER=1 to re-enable.",
-                cipher,
-            )
-
-        log.info("Aspera cipher: %s (server said %r)", ascp_cipher, cipher)
-        if token:
-            cmd += ["-W", token]   # token auth (-W is the flag in older ascp builds)
-
-        # Key / authentication strategy.
-        #
-        # The Java FaspManager SDK does NOT pass -i to ascp — it relies on the
-        # ATM3 token alone (-W) for authentication with the Aspera Node.  The
-        # server response confirms "authentication": "token".  When -i is omitted,
-        # ascp uses a built-in default Aspera key OR relies purely on the token.
-        #
-        # We try without -i first (matching FaspManager behaviour).  If ascp
-        # exits with auth failure, we fall back to -i asperaweb_id_dsa.openssh.
-        #
-        # NOTE: this means we attempt the transfer twice if the no-key attempt
-        # fails.  The overhead is small (auth fails immediately, no data sent).
-        # Set env var P21_ASCP_FORCE_KEY=1 to skip the no-key attempt.
-        force_key = os.environ.get("P21_ASCP_FORCE_KEY", "")
-        ssh_key_names = ["asperaweb_id_dsa.openssh"]
-        ssh_key_dirs: list[Path] = []
-        if ascp_dir:
-            ssh_key_dirs.append(ascp_dir)
-        ascp_bin_dir = Path(ascp_binary).parent
-        ssh_key_dirs.append(ascp_bin_dir)
-        ssh_key_dirs.append(ascp_bin_dir.parent / "etc")
-        for env_var in ("APPDATA", "LOCALAPPDATA"):
-            base = os.environ.get(env_var, "")
-            if base:
-                ssh_key_dirs.append(Path(base) / "Aspera" / "Aspera Connect" / "etc")
-                ssh_key_dirs.append(Path(base) / "IBM" / "Aspera Connect" / "etc")
-        for pf_var in ("ProgramFiles", "ProgramFiles(x86)"):
-            pf = os.environ.get(pf_var, "")
-            if pf:
-                ssh_key_dirs.append(Path(pf) / "Aspera" / "Aspera Connect" / "etc")
-                ssh_key_dirs.append(Path(pf) / "IBM" / "Aspera Connect" / "etc")
-
-        # Extract key from JAR if not already present.
-        if ascp_dir:
-            jar_for_key = _find_jar(None)
-            if jar_for_key:
-                _extract_aspera_keys(jar_for_key, ascp_dir)
-
-        ssh_key: Path | None = None
-        for key_name in ssh_key_names:
-            for key_dir in ssh_key_dirs:
-                candidate = key_dir / key_name
-                if candidate.is_file():
-                    ssh_key = candidate
-                    break
-            if ssh_key:
-                break
-
-        # Always use the SSH key — auth fails without it.
-        if ssh_key:
-            log.info("Using Aspera SSH key: %s", ssh_key)
-            cmd += ["-i", str(ssh_key)]
-        else:
-            log.warning(
-                "asperaweb_id_dsa.openssh not found — omitting -i. "
-                "Pass --p21.jar to auto-extract it from the JAR."
-            )
-
-        # ------------------------------------------------------------------
-        # --tags64 deliberately OMITTED.
-        #
-        # The ATM3 transfer token may already embed a post-transfer webhook
-        # callback URL for the P21 Aspera Node.  If we pass --tags64 with
-        # our own JSON payload, older ascp (3.7.3) may OVERWRITE the token's
-        # embedded tags rather than merging them, silently dropping the P21
-        # callback URL and preventing the Node from setting isRedeemed=True.
-        #
-        # FaspManager (the Java JAR) does NOT pass --tags64 on the ascp
-        # command line; it injects tags internally via its management channel.
-        # We skip it here to match the FaspManager behaviour exactly.
-        #
-        # If the server is still not setting isRedeemed, set env var
-        # P21_ASCP_TAGS=1 to re-enable --tags64 for diagnostic purposes.
-        # ------------------------------------------------------------------
-        if os.environ.get("P21_ASCP_TAGS"):
-            if upload_key:
-                import base64 as _b64_tags, json as _json_tags, uuid as _uuid_tags
-                _xfer_id = str(_uuid_tags.uuid4())
-                _tags_obj = {"aspera": {"xfer_id": _xfer_id, "upload_key": upload_key}}
-                _tags_b64 = _b64_tags.b64encode(
-                    _json_tags.dumps(_tags_obj, separators=(',', ':')).encode()
-                ).decode()
-                cmd += ["--tags64", _tags_b64]
-                log.info(
-                    "P21_ASCP_TAGS enabled: adding --tags64 xfer_id=%s upload_key=%s",
-                    _xfer_id, upload_key,
-                )
-
-        cmd += [str(zip_path), f"{remote_user}@{remote_host}:{destination}"]
-
-        # ------------------------------------------------------------------
-        # Prefer the Aspera Connect daemon (localhost:33024 / 33003) over a
-        # direct ascp subprocess.  The daemon is a trusted process that:
-        #   1. bypasses corporate endpoint-security UDP blocks
-        #   2. fires FaspManager application-level callbacks that the P21
-        #      server uses to detect transfer completion (isRedeemed=True)
-        #   3. returns a transfer UUID that the P21 /validate endpoint can
-        #      use to look up the completed transfer
-        # This matches how both the original p21-client JAR (FaspManager)
-        # and the P21 browser UI (Aspera Connect browser extension) work.
-        # ------------------------------------------------------------------
-        daemon_uuid = self._transfer_via_aspera_daemon(
-            remote_host=remote_host,
-            remote_user=remote_user,
-            ssh_port=ssh_port,
-            fasp_port=fasp_port,
-            token=token,
-            source_path=str(zip_path),
-            destination=destination,
-            target_rate_kbps=effective_rate,
-        )
-        if daemon_uuid is not None:
-            log.info(
-                "Transfer complete via Aspera Connect daemon (UUID=%s). "
-                "Sending completion notification and polling for auto-job (up to 60 s) …",
-                daemon_uuid,
-            )
-            # Attempt to notify the P21 server even for daemon transfers —
-            # the FaspManager callback fires inside the JAR JVM, not inside
-            # the Connect daemon, so the daemon completing a transfer alone
-            # does not guarantee the P21-side listener ran.
-            self._notify_aspera_complete(pkg_id, upload_key, token)
-            auto_job = _poll_for_auto_job(self, upload_key, timeout=60)
-            if auto_job:
-                log.info("Server auto-created job %s.", auto_job)
-                return auto_job
-            # Daemon transfer done but no job yet — the main orchestration's
-            # poll_upload (600 s) will keep polling.  Return upload_key so
-            # it can continue to watch /uploads/{key} for isRedeemed=True.
-            log.info(
-                "No job ID after 60 s daemon poll — returning upload key %s "
-                "for continued polling by orchestration.",
-                upload_key,
-            )
-            self._last_aspera_context = {
-                "upload_key": upload_key,
-                "destination": destination,
-                "token": token,
-                "remote_host": remote_host,
-                "remote_user": remote_user,
-                "pkg_id": pkg_id,
-            }
-            return upload_key
-
-        # ---------------------------------------------------------
-        # Daemon not available — fall back to direct ascp subprocess.
-        # ---------------------------------------------------------
-        # Set cwd to the ascp binary's parent.  When ascp is extracted from the
-        # JAR, its license file (aspera-license) and aspera.conf are in the same
-        # directory, so ascp finds them automatically.  For system ascp, also try
-        # to set cwd to ascp_dir (the JAR extraction dir) if it contains a license.
-        ascp_bin_dir = Path(ascp_binary).parent
-        ascp_cwd = str(ascp_bin_dir)
-        if ascp_dir and ascp_dir != ascp_bin_dir and (ascp_dir / "aspera-license").is_file():
-            ascp_cwd = str(ascp_dir)
-            log.info(
-                "Running ascp from JAR-extraction dir so it finds aspera-license: %s",
-                ascp_cwd,
-            )
-        log.info("Aspera Connect daemon unavailable; invoking ascp directly.")
-
-        # ------------------------------------------------------------------ #
-        # Management port listener                                             #
-        # FaspManager runs ascp with -M <port>, which causes ascp to connect  #
-        # back to that port and send session events (INIT, SESSION, STATS,    #
-        # NOTIFICATION, DONE).  This management handshake is also how the     #
-        # server-side Aspera HSTS registers and tracks the session, enabling  #
-        # the post-transfer callback that sets isRedeemed=True.               #
-        #                                                                     #
-        # We replicate this: open a local TCP listener, pass -M <port> to    #
-        # ascp, and log all events.  Even if we don't act on them, the mere   #
-        # presence of the management connection may trigger the server-side   #
-        # callback.                                                            #
-        # ------------------------------------------------------------------ #
-        import socket as _socket
-        import threading as _threading
-
-        mgmt_events: list[dict] = []
-        mgmt_port_num: int = 0
-        mgmt_ready = _threading.Event()
-
-        def _mgmt_listener() -> None:
-            nonlocal mgmt_port_num
-            with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as srv:
-                srv.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
-                srv.bind(("127.0.0.1", 0))
-                mgmt_port_num = srv.getsockname()[1]
-                srv.listen(1)
-                mgmt_ready.set()
-                srv.settimeout(150)
-                try:
-                    conn, addr = srv.accept()
-                    log.info("ascp management connection from %s:%s", *addr)
-                    with conn:
-                        # Try both handshake variants and log all raw bytes
-                        # so we can see exactly what ascp sends back.
-                        # FaspManager sends "FASPMGR 2\n\n" first; some
-                        # ascp versions send events without any handshake.
-                        conn.sendall(b"FASPMGR 2\n\n")
-                        all_raw = b""
-                        buf = b""
-                        while True:
-                            try:
-                                conn.settimeout(5)
-                                chunk = conn.recv(8192)
-                            except _socket.timeout:
-                                break
-                            if not chunk:
-                                break
-                            all_raw += chunk
-                            buf += chunk
-                            # Events are terminated by \n\n.
-                            # Each event starts with "FASPMGR 2\n" header then
-                            # "Key: Value\n" lines (colon-space, NOT equals).
-                            while b"\n\n" in buf:
-                                raw, buf = buf.split(b"\n\n", 1)
-                                event: dict[str, str] = {}
-                                for line in raw.decode("utf-8", errors="replace").splitlines():
-                                    line = line.strip()
-                                    if ": " in line and not line.startswith("FASPMGR"):
-                                        k, v = line.split(": ", 1)
-                                        event[k.strip()] = v.strip()
-                                if event:
-                                    mgmt_events.append(event)
-                                    log.info("ascp mgmt event: %s", event)
-                        log.info(
-                            "ascp mgmt: %d bytes received, %d events parsed",
-                            len(all_raw), len(mgmt_events),
-                        )
-                except _socket.timeout:
-                    log.warning("Management listener: ascp did not connect within 150 s.")
-                except Exception as _e:
-                    log.warning("Management listener error: %s", _e)
-
-        mgmt_thread = _threading.Thread(target=_mgmt_listener, daemon=True,
-                                        name="ascp-mgmt")
-        mgmt_thread.start()
-        mgmt_ready.wait(timeout=5)
-
-        # Insert -M <port> BEFORE the source/destination positional args.
-        # cmd[-2] = local zip path, cmd[-1] = user@host:dest
-        # All option flags must precede positional args or ascp fails to parse.
-        cmd_with_mgmt = list(cmd[:-2]) + ["-M", str(mgmt_port_num)] + list(cmd[-2:])
-
-        # Log the full command (mask token for readability)
-        cmd_display = []
-        skip_next = False
-        for tok in cmd_with_mgmt:
-            if skip_next:
-                cmd_display.append("<TOKEN>")
-                skip_next = False
-            elif tok == "-W":
-                cmd_display.append(tok)
-                skip_next = True
-            else:
-                cmd_display.append(str(tok))
-        log.info("ascp command: %s", " ".join(cmd_display))
-        log.info("Waiting for ascp to complete (timeout=120s) …")
-        log.info(
-            "NOTE: ascp uses UDP port %d for the FASP data channel. "
-            "If it hangs here, UDP %d may be blocked.",
-            fasp_port, fasp_port,
-        )
-
-        import sys as _sys
-        proc = subprocess.Popen(
-            cmd_with_mgmt,
-            stdout=_sys.stdout,
-            stderr=_sys.stderr,
-            cwd=ascp_cwd,
-        )
-        try:
-            returncode = proc.wait(timeout=120)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            raise RuntimeError(
-                f"ascp timed out after 120 s.\n"
-                f"  Transport mode: {aspera_transport} (-y {transport_flag})\n"
-                f"  UDP port {fasp_port} appears blocked on this machine.\n"
-                f"  The Aspera Connect daemon was also unavailable.\n"
-                f"  Ensure IBM Aspera Connect is installed and its service is running."
-            )
-        if returncode != 0:
-            if transport_flag == "F":
-                raise RuntimeError(
-                    f"ascp exited with code {returncode} in HTTP-only mode (-y F).\n"
-                    "  'Failed to create HTTP session on server!' means this Aspera\n"
-                    "  server does not support HTTP fallback transport.\n"
-                    "  Fix: use --aspera.transport=fallback (default) to allow UDP,\n"
-                    "  or omit --aspera.transport entirely."
-                )
-            raise RuntimeError(f"ascp exited with code {returncode}.")
-
-        mgmt_thread.join(timeout=15)  # wait for DONE event and connection close
-        log.info(
-            "ascp transfer complete. Management events received: %d",
-            len(mgmt_events),
-        )
-        log.info(
-            "Returning upload key %s; orchestration will poll /uploads/{key} "
-            "for isRedeemed=True (should flip quickly if management port enabled "
-            "the server-side HSTS callback).",
-            upload_key,
-        )
-        # Store context so the orchestration can pass it to trigger_validate
-        # if the upload-status poll times out.
-        self._last_aspera_context = {
-            "upload_key": upload_key,
-            "destination": destination,
-            "token": token,
-            "remote_host": remote_host,
-            "remote_user": remote_user,
-            "pkg_id": pkg_id,
-        }
         return upload_key
 
     def _upload_http_multipart(
@@ -3264,36 +2361,6 @@ def main(argv: list[str] | None = None) -> int:
             v = getattr(args, attr.replace(".", "_"), None)
         return v
 
-    # --scan-jar: diagnostic — find all HTTP API paths baked into the JAR
-    if getattr(args, "scan_jar", False):
-        jar_path = get("p21.jar") or _find_jar()
-        if not jar_path:
-            print(
-                "ERROR: JAR not found. Pass --p21.jar=path/to/p21-client-2.7.1.jar",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"Scanning JAR: {jar_path}")
-        paths = _scan_jar_api_paths(jar_path)
-        print(f"\nFound {len(paths)} API path strings:\n")
-        for p in paths:
-            print(" ", p)
-        return 0
-
-    # --dump-class: dump all string constants from P21 classes — reveals
-    # every URL fragment the JAR uses even if assembled at runtime
-    if getattr(args, "dump_class", False):
-        jar_path = get("p21.jar") or _find_jar()
-        if not jar_path:
-            print(
-                "ERROR: JAR not found. Pass --p21.jar=path/to/p21-client-2.7.1.jar",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"Dumping P21 class constants from: {jar_path}\n")
-        _dump_class_strings(jar_path, class_filter="pinnacle21")
-        return 0
-
     # --list.config mode
     if get("list.config"):
         api_key = get("api.key")
@@ -3360,15 +2427,6 @@ def main(argv: list[str] | None = None) -> int:
     tmp_root = Path(".") if get("local.temp.folder") else Path(tempfile.gettempdir())
     tmp_dir = tmp_root / f"p21_cli_{int(time.time())}"
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    # Extract ascp to a stable user-space directory so Windows security
-    # software does not block creation inside a freshly-created temp folder.
-    ascp_extract_dir = Path.home() / ".p21cli" / "aspera_bin"
-
-    # Always extract the Aspera etc/ keys from the JAR, even when a system
-    # ascp is used. Newer Aspera Connect installations no longer ship
-    # asperaweb_id_dsa.openssh, but the JAR bundles it — this ensures it is
-    # available for token-based auth without a passphrase prompt.
-    _extract_aspera_keys(get("p21.jar"), ascp_extract_dir)
 
     log.info("Preparing source data from: %s", source_raw)
     paths = _source_paths(source_raw)
@@ -3382,48 +2440,22 @@ def main(argv: list[str] | None = None) -> int:
     zip_path = zip_source(local_paths, tmp_dir)
 
     if uses_aspera:
-        # aspera:// prefix → use Aspera FASP protocol.
-        # Phase 1: POST form to server to get Aspera receiver credentials.
-        # Phase 2: invoke the ascp binary to push the zip.
-        # The ascp binary is auto-extracted from the bundled JAR if not found locally.
+        # aspera:// prefix → use IBM Aspera Transfer SDK (transferd daemon).
         sdk_dir_arg = get("aspera.sdk")
-        if sdk_dir_arg:
-            # ---- IBM Aspera Transfer SDK path (recommended for Linux/Kubernetes) ----
-            sdk_dir = Path(sdk_dir_arg)
-            log.info(
-                "IBM Aspera Transfer SDK specified: %s — using transferd daemon.", sdk_dir
+        if not sdk_dir_arg:
+            raise RuntimeError(
+                "Aspera source detected but --aspera.sdk is not set. "
+                "Pass --aspera.sdk=<path to IBM Aspera Transfer SDK root> to use transferd."
             )
-            upload_id = client.upload_via_transferd(
-                pkg_id     = pkg_id,
-                project_id = project_id,
-                study_id   = study_id,
-                zip_path   = zip_path,
-                sdk_dir    = sdk_dir,
-            )
-        else:
-            # ---- Legacy raw ascp path ----
-            ascp_bin = _find_ascp(
-                hint=get("ascp.path"),
-                jar_hint=get("p21.jar"),
-                extract_dir=ascp_extract_dir,
-            )
-            rate_kbps = get("transfer.target.rate")
-            log.info(
-                "Aspera source detected. ascp binary: %s  "
-                "(Tip: use --aspera.sdk=<sdk_dir> for the FaspManager-compatible "
-                "transferd path that correctly sets isRedeemed=True)",
-                ascp_bin or "NOT FOUND",
-            )
-            upload_id = client.upload_via_aspera(
-                pkg_id      = pkg_id,
-                project_id  = project_id,
-                study_id    = study_id,
-                zip_path    = zip_path,
-                ascp_binary = ascp_bin,
-                transfer_rate_kbps = rate_kbps,
-                ascp_dir    = ascp_extract_dir if ascp_extract_dir.exists() else None,
-                aspera_transport = get("aspera.transport") or "fallback",
-            )
+        sdk_dir = Path(sdk_dir_arg)
+        log.info("IBM Aspera Transfer SDK: %s — using transferd daemon.", sdk_dir)
+        upload_id = client.upload_via_transferd(
+            pkg_id     = pkg_id,
+            project_id = project_id,
+            study_id   = study_id,
+            zip_path   = zip_path,
+            sdk_dir    = sdk_dir,
+        )
     elif uses_lsaf:
         # lsaf:// → server-to-server LSAF transfer (server fetches the file).
         log.info("LSAF source detected; delegating transfer to server.")
@@ -3462,23 +2494,6 @@ def main(argv: list[str] | None = None) -> int:
     #      going through the isRedeemed mechanism.
     #
     job_id: str | None = None
-
-    if uses_aspera:
-        log.info(
-            "Polling GET /uploads/%s for isRedeemed=True (5 s, in case Node "
-            "callback fires asynchronously) …",
-            upload_id,
-        )
-        try:
-            job_id = poll_upload(client, upload_id, timeout=5)
-            log.info("Upload redeemed via Aspera callback — job ID: %s", job_id)
-        except TimeoutError:
-            log.info(
-                "isRedeemed still False after 5 s — Aspera Node callback did not fire "
-                "for raw ascp session. Falling back to HTTP multipart upload …"
-            )
-        except Exception as exc:
-            log.warning("poll_upload error: %s", exc)
 
     if not job_id:
         # HTTP multipart fallback: upload the zip directly over HTTPS.

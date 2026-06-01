@@ -232,15 +232,23 @@ Multiple paths can be provided for any source parameter, separated by semicolons
 | Parameter | Description |
 |---|---|
 | `--clean` | Delete all output files before the run. |
-| `--ascp.path PATH` | Path to the `ascp` Aspera binary. |
-| `--transfer.target.rate RATE` | Aspera transfer target rate in Mbps. |
+| `--transfer.target.rate RATE` | Aspera transfer target rate in kbps. `0` = no limit. |
 | `--local.temp.folder` | Use the current working directory for temporary files instead of the system temp directory. |
 | `--import.validation.metadata` | Import validation metadata for the specified data package. |
-| `--automerge` | Enable auto-merge. |
-| `--create.value.level.for VARS` | Comma-separated list of variables to create value-level metadata for. |
-| `--config FILE` | Path to a `pinnacle21.conf` configuration file. |
+| `--automerge` | Merge the latest validation into metadata in P21E. |
+| `--create.value.level.for VARS` | Semicolon-separated list of variables to create value-level metadata for (e.g. `ORRES;STRESC`). |
+| `--config FILE` | Path to a `pinnacle21.conf` configuration file. Auto-discovered in current directory then home directory if omitted. |
 | `--list.config` | Print the server configuration as JSON and exit. Only requires `--api.key` and `--web.host`. |
 | `--trace` | Enable DEBUG-level logging. |
+
+### Python-only extensions
+
+These parameters are not in the original Java JAR.
+
+| Parameter | Description |
+|---|---|
+| `--aspera.sdk DIR` | **Required for Aspera uploads.** Path to the extracted IBM Aspera Transfer SDK root (contains `sbin/transferd` and `bin/ascp`). |
+| `--datapackage.id ID` | Enterprise integer ID of an existing data package. Bypasses the name-based lookup entirely. |
 
 ## Examples
 

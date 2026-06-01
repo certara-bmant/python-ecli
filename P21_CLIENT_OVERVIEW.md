@@ -179,14 +179,25 @@ These parameters are accepted and passed through to the P21 API. They apply to D
 | Parameter | Default | Supported | Notes |
 |---|---|---|---|
 | `--aspera.sdk` | None | ✅ **Required** | Path to extracted IBM Aspera Transfer SDK root. Must be provided for Aspera uploads. |
-| `--ascp.path` | Auto | ✅ | Override path to `ascp` binary. **Note:** official JAR uses `--ascp.file`; this client uses `--ascp.path` for clarity. |
 | `--local.temp.folder` | System temp | ✅ | Use current working directory for temporary files |
 | `--clean` | False | ✅ | Delete all output before the command executes |
 | `--config` | Auto | ✅ | Path to `pinnacle21.conf` |
 | `--help` | — | ✅ | Prints full parameter list |
 | `--trace` | — | ✅ | Enables DEBUG-level logging |
 
-> **Parameter name difference:** The official JAR uses `--ascp.file` for the ascp binary path. This Python client uses `--ascp.path`. All other parameter names are identical to the JAR.
+### Python-only extensions
+
+These parameters exist in `p21_client.py` but are not in the original Java JAR.
+
+| Parameter | Description |
+|---|---|
+| `--aspera.sdk DIR` | **Required for Aspera uploads.** Path to the extracted IBM Aspera Transfer SDK root (contains `sbin/transferd` and `bin/ascp`). |
+| `--datapackage.id ID` | Enterprise integer ID of an existing data package. Overrides the name-based `--project`/`--study`/`--datapackage` lookup entirely. |
+| `--filter FILTER` | Rule filter to apply during validation (e.g. `ALL`). Passed through to the validation API. |
+| `--source.format FORMAT` | Source file format hint, e.g. `xport`, `sas7bdat`, `csv`. Used when the format cannot be auto-detected from file extensions. |
+| `--report.type TYPE` | Report type selector passed to the server. |
+| `--trace` | Enables DEBUG-level logging for detailed diagnostics. |
+| `--config FILE` | Path to the `pinnacle21.conf` configuration file. Defaults to auto-discovery in the current directory then home directory. |
 
 ---
 
@@ -214,9 +225,7 @@ These parameters are accepted and passed through to the P21 API. They apply to D
 
 **Transfer fails immediately** — Ensure UDP port 33001 is open outbound (FASP data channel) and TCP port 20022 is open (SSH control channel).
 
-**`isRedeemed` stays False** — `--aspera.sdk` was not provided and the fallback raw ascp path was used. The P21 server requires FaspManager-compatible session management to trigger the validation callback. Always supply `--aspera.sdk`.
-
-**UDP port 33001 blocked** — Set `--aspera.transport=http` to fall back to TCP. This is slower and may not be supported by all P21 server configurations.
+**`isRedeemed` stays False** — Ensure `--aspera.sdk` points to a valid IBM Aspera Transfer SDK root. The P21 server requires FaspManager-compatible session management (provided by `transferd`) to trigger the validation callback.
 
 **Report saves to wrong location** — If `--report` points to a directory, the report is saved as `pinnacle21-report-<timestamp>.xlsx` inside that directory, matching the Java JAR behaviour.
 
