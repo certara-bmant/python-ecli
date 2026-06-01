@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This document explains the internal architecture of `p21_client_fixed.py`, how it differs from the official `p21-client-2.7.1.jar`, the root cause of the `isRedeemed` blocker that was encountered during development, and the exact mechanism by which it was resolved.
+This document explains the internal architecture of `p21_client.py`, how it differs from the official `p21-client-2.7.1.jar`, the root cause of the `isRedeemed` blocker that was encountered during development, and the exact mechanism by which it was resolved.
 
 ---
 
@@ -35,7 +35,7 @@ Java process
             └─ GET /data-packages/{id}/reports/excel  → download xlsx
 ```
 
-### Python client (`p21_client_fixed.py`)
+### Python client (`p21_client.py`)
 
 ```
 Python process
@@ -237,9 +237,9 @@ COPY ibm-aspera-transfer-sdk/ /opt/aspera-sdk/
 RUN chmod +x /opt/aspera-sdk/sbin/transferd /opt/aspera-sdk/bin/ascp
 
 # Copy the P21 client script
-COPY p21_client_fixed.py /app/
+COPY p21_client.py /app/
 
-ENTRYPOINT ["python", "/app/p21_client_fixed.py", \
+ENTRYPOINT ["python", "/app/p21_client.py", \
             "--aspera.sdk=/opt/aspera-sdk"]
 ```
 

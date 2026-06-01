@@ -47,7 +47,7 @@ web.host=https://your-p21-server.example.com
 Then run:
 
 ```bash
-python p21_client_fixed.py \
+python p21_client.py \
     --project=MyProject \
     --study=Study-101 \
     --datapackage=package_1 \
@@ -101,10 +101,10 @@ RUN pip install --no-cache-dir requests grpcio "protobuf>=4.0"
 COPY ibm-aspera-transfer-sdk/ /opt/aspera-sdk/
 RUN chmod +x /opt/aspera-sdk/sbin/transferd /opt/aspera-sdk/bin/ascp
 
-COPY p21_client_fixed.py /app/
+COPY p21_client.py /app/
 COPY pinnacle21.conf /app/
 
-ENTRYPOINT ["python", "/app/p21_client_fixed.py", "--aspera.sdk=/opt/aspera-sdk"]
+ENTRYPOINT ["python", "/app/p21_client.py", "--aspera.sdk=/opt/aspera-sdk"]
 ```
 
 ### Kubernetes Job
@@ -247,7 +247,7 @@ Multiple paths can be provided for any source parameter, separated by semicolons
 ### Validate SDTM data — Excel report
 
 ```bash
-python p21_client_fixed.py \
+python p21_client.py \
     --api.key=YOUR_API_KEY \
     --web.host=https://your-p21-server \
     --project=MyProject \
@@ -262,7 +262,7 @@ python p21_client_fixed.py \
 ### Validate ADaM data — PDF report
 
 ```bash
-python p21_client_fixed.py \
+python p21_client.py \
     --api.key=YOUR_API_KEY \
     --web.host=https://your-p21-server \
     --project=MyProject \
@@ -278,7 +278,7 @@ python p21_client_fixed.py \
 ### Use a remote Aspera source
 
 ```bash
-python p21_client_fixed.py \
+python p21_client.py \
     --api.key=YOUR_API_KEY \
     --web.host=https://your-p21-server \
     --project=MyProject \
@@ -293,7 +293,7 @@ python p21_client_fixed.py \
 ### Pin specific terminology and dictionary versions
 
 ```bash
-python p21_client_fixed.py \
+python p21_client.py \
     --api.key=YOUR_API_KEY \
     --web.host=https://your-p21-server \
     --project=MyProject \
@@ -310,7 +310,7 @@ python p21_client_fixed.py \
 ### List server configuration
 
 ```bash
-python p21_client_fixed.py \
+python p21_client.py \
     --api.key=YOUR_API_KEY \
     --web.host=https://your-p21-server \
     --list.config
@@ -319,7 +319,7 @@ python p21_client_fixed.py \
 ### Use an existing data package by ID (skip name lookup)
 
 ```bash
-python p21_client_fixed.py \
+python p21_client.py \
     --api.key=YOUR_API_KEY \
     --web.host=https://your-p21-server \
     --datapackage.id=42 \
@@ -385,7 +385,7 @@ Any parameter supplied on the command line takes precedence over the same key in
 
 ```bash
 # Config file has standard=SDTM-IG, but this run uses ADaM-IG instead
-python p21_client_fixed.py \
+python p21_client.py \
     --config=pinnacle21.conf \
     --source.adam=./Study-101/adam \
     --standard=ADaM-IG \
@@ -432,7 +432,7 @@ Ensure the `--report` path is a writable directory, or provide a full file path 
 - SSL verification is enabled by default. For servers with self-signed certificates, set `verify_ssl=False` in the `P21Client` constructor.
 - Upload polling retries every second with a 2-minute timeout. Job polling retries every second with a 1-hour timeout. These can be adjusted via `POLL_INTERVAL` and the `timeout` arguments to `poll_upload()` and `poll_job()`.
 - The `--aspera.sdk` argument can be stored in `pinnacle21.conf` as `aspera.sdk=/path/to/sdk` to avoid repeating it on every invocation.
-- For the full built-in help text, run `python p21_client_fixed.py --help`.
+- For the full built-in help text, run `python p21_client.py --help`.
 
 ## Further reading
 
